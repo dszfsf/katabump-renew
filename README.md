@@ -15,6 +15,8 @@
 | NODE_LINK          | ❌ 可选  | 代理链接，如 vless:// vmess:// tuic:// hysteria2:// anttls:// socks5://|
 | TG_BOT_TOKEN       | ❌ 可选  | Telegram Bot Token（用于发送通知）                     |
 | TG_CHAT_ID         | ❌ 可选  | Telegram Chat ID（接收通知的用户或群组 ID）              |
+| WECOM_WEBHOOK_URL  | ❌ 可选  | 企业微信群机器人 webhook 完整地址（用于发送通知，与 TG 可同时配置） |
+| WECOM_WEBHOOK_KEY  | ❌ 可选  | 企业微信群机器人 key（与 WECOM_WEBHOOK_URL 二选一，只填 key 部分） |
 
 ━━━━━━━━━━━━━━━━━━━━━━
 ### 代理格式（确认在v2rayN里使用正常的节点）
@@ -32,3 +34,5 @@
 ### 注意事项
 - 尽量添加一个干净的节点，以免过不了cf盾
 - cron时间根据自己的服务到期时间的前一天来修改
+- 企业微信群机器人不要开启「加签」安全设置（开启后需签名，本脚本未做签名，会发送失败）；webhook 地址只填进 Secrets，不要写进代码或截图外发
+- 通知渠道配哪个发哪个：TG 与企业微信可同时配置，任一渠道失败不影响另一个
