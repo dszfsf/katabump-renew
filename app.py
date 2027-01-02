@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 import os
+import re
 import time
 import subprocess
 import requests
@@ -27,6 +28,57 @@ def _masked_email():
         return f"{name}@{domain}"
     return EMAIL[:2] + '****'
 
+def _translate_detail(detail):
+    """把 katabump 页面的英文提示翻译成中文；未识别的保留原文方便排查。"""
+    text = " ".join((detail or "").split())
+    if not text:
+        return ""
+    # 已经是中文（如脚本自己的提示）直接用
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return text
+    low = text.lower()
+
+    def _wait():
+        m = re.search(r"(\d+)\s*day", low)
+        if m:
+            return f"，还需等待 {m.group(1)} 天"
+        m = re.search(r"(\d+)\s*hour", low)
+        if m:
+            return f"，还需等待 {m.group(1)} 小时"
+        m = re.search(r"(\d+)\s*minute", low)
+        if m:
+            return f"，还需等待 {m.group(1)} 分钟"
+        return ""
+
+    if "already" in low and "renew" in low:
+        return "已经续期过了，无需重复续期"
+    if any(k in low for k in ("can't renew", "cannot renew", "can not renew",
+                              "not yet", "too early", "will be able to renew",
+                              "unable to renew yet")):
+        return f"还未到续期时间{_wait()}"
+    if any(k in low for k in ("renewed", "success", "extended")):
+        msg = "服务器续期成功"
+        m = re.search(r"for\s+(\d+)\s*day", low)
+        if m:
+            msg += f"，已延长 {m.group(1)} 天"
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", text)
+        if m:
+            msg += f"，有效期至 {m.group(1)}"
+        return msg
+    if "suspended" in low:
+        return "服务器已被暂停，请尽快登录续期"
+    if "expired" in low or "expiration" in low:
+        return "服务器已到期，请尽快登录续期"
+    if any(k in low for k in ("captcha", "turnstile", "verification")):
+        return "人机验证未通过，请手动登录处理"
+    if any(k in low for k in ("insufficient", "not enough", "credits", "balance")):
+        return "余额不足，无法续期"
+    if any(k in low for k in ("invalid", "incorrect", "credentials", "password")):
+        return "登录失败，账号或密码不正确"
+    if any(k in low for k in ("unable", "failed", "failure", "error")):
+        return "续期失败，请手动登录检查"
+    return f"页面提示（未识别）: {text}"
+
 def _build_notification_text(status_icon, status_text, detail=""):
     # 获取北京时间 (UTC+8)
     local_time = time.gmtime(time.time() + 8 * 3600)
@@ -41,7 +93,7 @@ def _build_notification_text(status_icon, status_text, detail=""):
     # 页面提示等详情（旧版传了参数但没显示，这里补上；过长截断防超限）
     detail = (detail or "").strip()
     if detail and detail != "未知":
-        text += f"\n📋 详情: {detail[:500]}"
+        text += f"\n📋 详情: {_translate_detail(detail)[:500]}"
     return text
 
 def _send_telegram(text):
@@ -406,7 +458,7 @@ def _goto_server_detail(sb) -> bool:
     alert_text = _read_alert(sb)
     if alert_text and "can't renew" in alert_text.lower():
         print(f"ℹ️  页面顶部提示: {alert_text}")
-        send_notification("ℹ️", "⚠️ 未到续期时间", alert_text)
+        send_notification("ℹ️", "未到续期时间", alert_text)
         return False
 
     # 多种选择器尝试查找 See 链接
