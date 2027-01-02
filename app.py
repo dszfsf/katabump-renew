@@ -7,55 +7,107 @@ import subprocess
 import requests
 from seleniumbase import SB
 
-# 从环境变量获取账号密码和 TG 配置
+# 从环境变量获取账号密码和通知配置
 EMAIL        = os.environ.get("KATABUMP_EMAIL") or ""    # 登录邮箱
 PASSWORD     = os.environ.get("KATABUMP_PASSWORD") or "" # 账号密码
 TG_CHAT_ID   = os.environ.get("TG_CHAT_ID") or ""        # tg通知 chat id(可选)
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""      # tg通知bot token(可选)
+WECOM_WEBHOOK_URL = (os.environ.get("WECOM_WEBHOOK_URL") or "").strip()  # 企业微信群机器人 webhook 完整地址(可选)
+WECOM_WEBHOOK_KEY = (os.environ.get("WECOM_WEBHOOK_KEY") or "").strip()  # 企业微信群机器人 key(可选,与上二选一)
 
 BASE_URL = "https://dashboard.katabump.com"  # 网站链接
 
-#  Telegram 推送模块
-def send_tg_message(status_icon, status_text, time_left=""):
-    if not TG_BOT_TOKEN or not TG_CHAT_ID:
-        print("ℹ️ 未配置 TG_BOT_TOKEN 或 TG_CHAT_ID，跳过 Telegram 推送。")
-        return
-
-    # 获取北京时间 (UTC+8)
-    local_time = time.gmtime(time.time() + 8 * 3600)
-    current_time_str = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
-
+#  通知推送模块（Telegram + 企业微信，配哪个发哪个，互不影响）
+def _masked_email():
     # 邮箱脱敏：保留用户名前2位和后2位，中间用****代替
     if '@' in EMAIL:
         name, domain = EMAIL.split('@', 1)
         if len(name) > 4:
-            masked_email = f"{name[:2]}****{name[-2:]}@{domain}"
-        else:
-            masked_email = f"{name}@{domain}"
-    else:
-        masked_email = EMAIL[:2] + '****'
+            return f"{name[:2]}****{name[-2:]}@{domain}"
+        return f"{name}@{domain}"
+    return EMAIL[:2] + '****'
+
+def _build_notification_text(status_icon, status_text, detail=""):
+    # 获取北京时间 (UTC+8)
+    local_time = time.gmtime(time.time() + 8 * 3600)
+    current_time_str = time.strftime("%Y-%m-%d %H:%M:%S", local_time)
 
     text = (
         f"🇫🇷 katabump 续期通知\n\n"
         f"{status_icon} {status_text}\n"
-        f"👤 续期账户: {masked_email}\n"
+        f"👤 续期账户: {_masked_email()}\n"
         f"⏱️ 续期时间: {current_time_str}"
     )
+    # 页面提示等详情（旧版传了参数但没显示，这里补上；过长截断防超限）
+    detail = (detail or "").strip()
+    if detail and detail != "未知":
+        text += f"\n📋 详情: {detail[:500]}"
+    return text
 
+def _send_telegram(text):
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        print("ℹ️ 未配置 TG_BOT_TOKEN 或 TG_CHAT_ID，跳过 Telegram 推送。")
+        return
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TG_CHAT_ID,
-        "text": text
-    }
-    
     try:
-        r = requests.post(url, json=payload, timeout=10)
+        r = requests.post(url, json={"chat_id": TG_CHAT_ID, "text": text}, timeout=10)
         if r.status_code == 200:
             print("📩 Telegram 通知发送成功！")
         else:
             print(f"⚠️ Telegram 通知发送失败: {r.text}")
     except Exception as e:
         print(f"⚠️ Telegram 通知发送异常: {e}")
+
+def _wecom_webhook_url():
+    if WECOM_WEBHOOK_URL:
+        # 填完整地址直接用；只填了 key 也认
+        if WECOM_WEBHOOK_URL.startswith("http"):
+            return WECOM_WEBHOOK_URL
+        return f"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={WECOM_WEBHOOK_URL}"
+    if WECOM_WEBHOOK_KEY:
+        return f"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={WECOM_WEBHOOK_KEY}"
+    return ""
+
+def _truncate_utf8(text, max_bytes):
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore")
+
+def _send_wecom(text):
+    url = _wecom_webhook_url()
+    if not url:
+        print("ℹ️ 未配置 WECOM_WEBHOOK_URL / WECOM_WEBHOOK_KEY，跳过企业微信推送。")
+        return
+    # 先发 markdown（上限 4096 字节），被拒再降级纯文本（上限 2048 字节）
+    attempts = [
+        ("markdown", {"msgtype": "markdown",
+                      "markdown": {"content": _truncate_utf8(text, 4000)}}),
+        ("text", {"msgtype": "text",
+                  "text": {"content": _truncate_utf8(text, 2000)}}),
+    ]
+    for msgtype, payload in attempts:
+        try:
+            r = requests.post(url, json=payload, timeout=10)
+            data = r.json() if r.text else {}
+            if r.status_code == 200 and data.get("errcode") == 0:
+                print("📩 企业微信通知发送成功！")
+                return
+            print(f"⚠️ 企业微信通知发送失败({msgtype}): {r.text}")
+        except Exception as e:
+            print(f"⚠️ 企业微信通知发送异常({msgtype}): {e}")
+
+def send_notification(status_icon, status_text, detail=""):
+    """向所有已配置渠道发通知；任一渠道失败不影响其他渠道，也不中断续期流程。"""
+    text = _build_notification_text(status_icon, status_text, detail)
+    for sender in (_send_telegram, _send_wecom):
+        try:
+            sender(text)
+        except Exception as e:
+            print(f"⚠️ 通知发送异常: {e}")
+
+# 兼容旧调用名（原有 send_tg_message(...) 调用不用改）
+send_tg_message = send_notification
 
 #  页面注入脚本
 _EXPAND_JS = """
@@ -354,7 +406,7 @@ def _goto_server_detail(sb) -> bool:
     alert_text = _read_alert(sb)
     if alert_text and "can't renew" in alert_text.lower():
         print(f"ℹ️  页面顶部提示: {alert_text}")
-        send_tg_message("ℹ️", "⚠️ 未到续期时间", alert_text)
+        send_notification("ℹ️", "⚠️ 未到续期时间", alert_text)
         return False
 
     # 多种选择器尝试查找 See 链接
@@ -565,7 +617,7 @@ def _submit_renew(sb):
 
 
 def _check_renew_result(sb):
-    """读取页面 alert 提示，判断续期结果并推送 TG 通知"""
+    """读取页面 alert 提示，判断续期结果并推送通知"""
     print("\n📋 检查续期结果...")
     alert_text = _read_alert(sb)
     if not alert_text:
@@ -576,14 +628,14 @@ def _check_renew_result(sb):
         print(f"📩 页面提示: {alert_text}")
         low = alert_text.lower()
         if "can't renew" in low or "unable" in low:
-            send_tg_message("⏳", "未到续期时间", alert_text)
+            send_notification("⏳", "未到续期时间", alert_text)
         elif any(kw in low for kw in ( "renewed", "success", "extended")):
-            send_tg_message("✅", "续期成功", alert_text)
+            send_notification("✅", "续期成功", alert_text)
         else:
-            send_tg_message("ℹ️", "续期操作已执行", alert_text)
+            send_notification("ℹ️", "续期操作已执行", alert_text)
     else:
         print("ℹ️ 未检测到明确的提示框，可能续期操作未生效")
-        send_tg_message("ℹ️", "续期操作已执行", "未检测到明确提示")
+        send_notification("ℹ️", "续期操作已执行", "未检测到明确提示")
 
 
 def renew_server(sb):
@@ -635,7 +687,7 @@ def main():
             renew_server(sb)   # 登录成功后自动续期
         else:
             print("\n❌ 登录失败，终止后续续期操作。")
-            send_tg_message("❌", "登录失败", "未知")
+            send_notification("❌", "登录失败", "未知")
 
 if __name__ == "__main__":
     main()
