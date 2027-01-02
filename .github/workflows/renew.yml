@@ -39,6 +39,8 @@ jobs:
           KATABUMP_PASSWORD: ${{ secrets.KATABUMP_PASSWORD }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
+          WECOM_WEBHOOK_KEY: ${{ secrets.WECOM_WEBHOOK_KEY }}
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
         run: |
